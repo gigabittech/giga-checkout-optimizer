@@ -38,8 +38,8 @@ class Giga_CO_Security {
      * Constructor
      */
     private function __construct() {
-        // Security hooks
-        add_action('admin_init', array($this, 'verify_admin_requests'));
+        // Intentionally empty. The class provides shared helpers used by
+        // feature modules and admin request handlers.
     }
 
     /**
@@ -69,6 +69,8 @@ class Giga_CO_Security {
                 return floatval($value);
             case 'boolean':
                 return rest_sanitize_boolean($value);
+            case 'key':
+                return sanitize_key($value);
             case 'html':
                 return wp_kses_post($value);
             case 'textarea':
@@ -138,36 +140,39 @@ class Giga_CO_Security {
      * @return bool True if user has capability, false otherwise
      */
     public static function verify_capability($capability = 'manage_woocommerce') {
+        if (empty($capability)) {
+            return true;
+        }
+
         return current_user_can($capability);
     }
 
     /**
-     * Verify admin requests
+     * Authorize an admin POST request with a nonce and capability check.
+     *
+     * @param string $nonce_key Nonce field key.
+     * @param string $action Nonce action.
+     * @param string $capability Required capability.
+     * @return true|WP_Error
      */
-    public function verify_admin_requests() {
-        if (empty($_POST) || !isset($_POST['giga_co_nonce'])) {
-            return;
+    public static function authorize_admin_post($nonce_key, $action, $capability = 'manage_woocommerce') {
+        $nonce = self::get_post_value($nonce_key, 'text', '');
+
+        if (empty($nonce) || !self::verify_nonce($nonce, $action)) {
+            return new WP_Error(
+                'giga_co_invalid_nonce',
+                __('Security check failed.', 'giga-checkout-optimizer')
+            );
         }
 
-        $action = '';
-
-        if (isset($_POST['giga_co_save_settings'])) {
-            $action = 'giga_co_save_settings';
-        } elseif (isset($_POST['giga_co_apply_preset'])) {
-            $action = 'giga_co_apply_preset';
+        if (!self::verify_capability($capability)) {
+            return new WP_Error(
+                'giga_co_forbidden',
+                __('You do not have permission to perform this action.', 'giga-checkout-optimizer')
+            );
         }
 
-        if (empty($action)) {
-            return;
-        }
-
-        if (!self::verify_nonce(wp_unslash($_POST['giga_co_nonce']), $action)) {
-            wp_die(__('Security check failed.', 'giga-checkout-optimizer'));
-        }
-
-        if (!self::verify_capability()) {
-            wp_die(__('You do not have permission to perform this action.', 'giga-checkout-optimizer'));
-        }
+        return true;
     }
 
     /**
@@ -229,10 +234,17 @@ class Giga_CO_Security {
      * @return array Sanitized field configuration
      */
     public static function sanitize_field_config($field) {
+        $allowed_types = array('text', 'email', 'tel', 'textarea', 'select', 'checkbox', 'radio', 'date');
+        $field_type    = sanitize_key($field['type'] ?? 'text');
+
+        if (!in_array($field_type, $allowed_types, true)) {
+            $field_type = 'text';
+        }
+
         $sanitized = array(
-            'name' => sanitize_text_field($field['name'] ?? ''),
+            'name' => sanitize_key($field['name'] ?? ''),
             'label' => sanitize_text_field($field['label'] ?? ''),
-            'type' => sanitize_text_field($field['type'] ?? 'text'),
+            'type' => $field_type,
             'required' => rest_sanitize_boolean($field['required'] ?? false),
             'placeholder' => sanitize_text_field($field['placeholder'] ?? ''),
             'default' => sanitize_text_field($field['default'] ?? ''),
@@ -268,23 +280,52 @@ class Giga_CO_Security {
      * @param string $action The action to verify
      * @return bool True if valid, false otherwise
      */
-    public static function verify_ajax_request($action) {
-        // Check if it's an AJAX request
-        if (!defined('DOING_AJAX') || !DOING_AJAX) {
+    public static function verify_ajax_request($action, $capability = 'manage_woocommerce', $nonce_key = 'nonce') {
+        if (!wp_doing_ajax()) {
             return false;
         }
 
-        // Verify nonce
-        if (!isset($_POST['nonce']) || !self::verify_nonce(wp_unslash($_POST['nonce']), $action)) {
+        $nonce = self::get_post_value($nonce_key, 'text', '');
+
+        if (empty($nonce) || !self::verify_nonce($nonce, $action)) {
             return false;
         }
 
-        // Verify capability
-        if (!self::verify_capability()) {
+        if (!self::verify_capability($capability)) {
             return false;
         }
 
         return true;
+    }
+
+    /**
+     * Check whether a POST key exists.
+     *
+     * @param string $key Request key.
+     * @return bool
+     */
+    public static function has_post_value($key) {
+        return isset($_POST[$key]);
+    }
+
+    /**
+     * Check whether a GET key exists.
+     *
+     * @param string $key Request key.
+     * @return bool
+     */
+    public static function has_get_value($key) {
+        return isset($_GET[$key]);
+    }
+
+    /**
+     * Check whether a cookie key exists.
+     *
+     * @param string $key Request key.
+     * @return bool
+     */
+    public static function has_cookie_value($key) {
+        return isset($_COOKIE[$key]);
     }
 
     /**
@@ -304,6 +345,23 @@ class Giga_CO_Security {
     }
 
     /**
+     * Get an unslashed POST array.
+     *
+     * @param string $key The key to retrieve.
+     * @param array  $default The default value.
+     * @return array
+     */
+    public static function get_post_array($key, $default = array()) {
+        if (!isset($_POST[$key])) {
+            return $default;
+        }
+
+        $value = wp_unslash($_POST[$key]);
+
+        return is_array($value) ? $value : $default;
+    }
+
+    /**
      * Get sanitized GET value
      *
      * @param string $key The key to retrieve
@@ -317,5 +375,31 @@ class Giga_CO_Security {
         }
 
         return self::sanitize_input(wp_unslash($_GET[$key]), $type);
+    }
+
+    /**
+     * Get sanitized cookie value.
+     *
+     * @param string $key The key to retrieve.
+     * @param string $type The type of sanitization.
+     * @param mixed  $default The default value.
+     * @return mixed
+     */
+    public static function get_cookie_value($key, $type = 'text', $default = '') {
+        if (!isset($_COOKIE[$key])) {
+            return $default;
+        }
+
+        return self::sanitize_input(wp_unslash($_COOKIE[$key]), $type);
+    }
+
+    /**
+     * Persist a cookie value for the current request lifecycle.
+     *
+     * @param string $key Cookie key.
+     * @param string $value Cookie value.
+     */
+    public static function set_runtime_cookie_value($key, $value) {
+        $_COOKIE[$key] = $value;
     }
 }

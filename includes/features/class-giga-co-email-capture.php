@@ -43,7 +43,6 @@ class Giga_CO_Email_Capture {
      */
     private function __construct() {
         add_filter('woocommerce_billing_fields', array($this, 'prioritize_email_field'), 5);
-        add_action('wp_enqueue_scripts', array($this, 'enqueue_assets'));
     }
 
     /**
@@ -52,7 +51,7 @@ class Giga_CO_Email_Capture {
      * @return bool
      */
     public static function is_enabled() {
-        return (bool) get_option('giga_co_email_capture_enabled', true);
+        return (bool) Giga_CO_Config::get_option('giga_co_email_capture_enabled', true);
     }
 
     /**
@@ -61,23 +60,7 @@ class Giga_CO_Email_Capture {
      * @return string
      */
     public static function get_position() {
-        return get_option('giga_co_email_capture_position', 'step1');
-    }
-
-    /**
-     * Enqueue lightweight checkout styles.
-     */
-    public function enqueue_assets() {
-        if (!is_checkout() || !self::is_enabled()) {
-            return;
-        }
-
-        wp_enqueue_style(
-            'giga-co-frontend',
-            GIGA_CO_PLUGIN_URL . 'assets/css/frontend.css',
-            array(),
-            GIGA_CO_VERSION
-        );
+        return Giga_CO_Config::get_option('giga_co_email_capture_position', 'step1');
     }
 
     /**

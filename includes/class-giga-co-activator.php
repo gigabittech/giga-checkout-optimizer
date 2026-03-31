@@ -2,27 +2,22 @@
 /**
  * Giga Checkout Optimizer - Activator Class
  *
- * Handles plugin activation and deactivation routines.
+ * Handles plugin activation routines.
  *
  * @package Giga_Checkout_Optimizer
  * @since 1.0.0
  */
 
-// Exit if accessed directly
 if (!defined('ABSPATH')) {
     exit;
 }
 
-/**
- * Class Giga_CO_Activator
- */
 class Giga_CO_Activator {
 
     /**
-     * Activate the plugin
+     * Activate the plugin.
      */
     public static function activate() {
-        // Check if WooCommerce is active
         if (!self::is_woocommerce_active()) {
             deactivate_plugins(GIGA_CO_PLUGIN_BASENAME);
             wp_die(
@@ -32,7 +27,6 @@ class Giga_CO_Activator {
             );
         }
 
-        // Check PHP version
         if (version_compare(PHP_VERSION, '8.0', '<')) {
             deactivate_plugins(GIGA_CO_PLUGIN_BASENAME);
             wp_die(
@@ -42,7 +36,6 @@ class Giga_CO_Activator {
             );
         }
 
-        // Check WordPress version
         if (version_compare(get_bloginfo('version'), '6.0', '<')) {
             deactivate_plugins(GIGA_CO_PLUGIN_BASENAME);
             wp_die(
@@ -52,18 +45,17 @@ class Giga_CO_Activator {
             );
         }
 
-        // Set default options
         self::set_default_options();
+        self::create_plugin_tables();
 
-        // Set activation transient
         set_transient('giga_co_activated', true, 30);
-
-        // Flush rewrite rules
         flush_rewrite_rules();
     }
 
     /**
-     * Check if WooCommerce is active
+     * Check if WooCommerce is active.
+     *
+     * @return bool
      */
     private static function is_woocommerce_active() {
         $active_plugins = (array) get_option('active_plugins', array());
@@ -79,39 +71,46 @@ class Giga_CO_Activator {
     }
 
     /**
-     * Set default options
+     * Set default plugin options.
      */
     private static function set_default_options() {
-        $defaults = array(
-            'giga_co_version' => GIGA_CO_VERSION,
-            'giga_co_preset' => 'standard', // minimal, standard, maximum
-            'giga_co_fields_enabled' => true,
-            'giga_co_trust_badges_enabled' => true,
-            'giga_co_email_capture_enabled' => true,
-            'giga_co_email_capture_position' => 'step1',
-            'giga_co_phone_field_required' => true,
-            'giga_co_order_notes_enabled' => true,
-            'giga_co_trust_badges' => array(
-                'secure_checkout' => array('enabled' => true),
-                'money_back_guarantee' => array('enabled' => true),
-                'free_shipping' => array('enabled' => true),
-                'ssl_secured' => array('enabled' => true),
-                'customer_support' => array('enabled' => true),
-            ),
-            'giga_co_fields_to_remove' => array(
-                'billing_company' => false,
-                'billing_address_2' => false,
-                'shipping_company' => false,
-                'shipping_address_2' => false,
-            ),
-            'giga_co_fields_to_add' => array(),
-            'giga_co_field_order' => array(),
-        );
-        
-        foreach ($defaults as $key => $value) {
+        foreach (Giga_CO_Config::get_default_options() as $key => $value) {
             if (get_option($key) === false) {
                 add_option($key, $value);
+                continue;
+            }
+
+            if ('giga_co_version' === $key) {
+                update_option($key, $value);
             }
         }
+    }
+
+    /**
+     * Create plugin data tables.
+     */
+    private static function create_plugin_tables() {
+        global $wpdb;
+
+        require_once ABSPATH . 'wp-admin/includes/upgrade.php';
+
+        $charset_collate = $wpdb->get_charset_collate();
+        $emails_table    = $wpdb->prefix . 'giga_co_abandoned_emails';
+
+        $emails_sql = "CREATE TABLE {$emails_table} (
+            id bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+            email varchar(190) NOT NULL,
+            session_token varchar(64) NOT NULL,
+            consent tinyint(1) NOT NULL DEFAULT 0,
+            status varchar(40) NOT NULL DEFAULT 'captured',
+            created_at datetime NOT NULL,
+            updated_at datetime NOT NULL,
+            PRIMARY KEY  (id),
+            UNIQUE KEY session_token (session_token),
+            KEY email (email),
+            KEY created_at (created_at)
+        ) {$charset_collate};";
+
+        dbDelta($emails_sql);
     }
 }

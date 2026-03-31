@@ -2,20 +2,17 @@
 /**
  * Giga Checkout Optimizer - Fields Feature Class
  *
- * Handles checkout field management including removal, addition, and reordering.
+ * Handles checkout field visibility, copy, required states, ordering,
+ * and custom field persistence.
  *
  * @package Giga_Checkout_Optimizer
  * @since 1.0.0
  */
 
-// Exit if accessed directly.
 if (!defined('ABSPATH')) {
     exit;
 }
 
-/**
- * Class Giga_CO_Fields
- */
 class Giga_CO_Fields {
 
     /**
@@ -43,10 +40,11 @@ class Giga_CO_Fields {
      */
     private function __construct() {
         $this->maybe_migrate_legacy_settings();
-        add_filter('woocommerce_checkout_fields', array($this, 'modify_checkout_fields'), 10, 1);
-        add_filter('woocommerce_default_address_fields', array($this, 'modify_address_fields'), 10, 2);
-        add_filter('woocommerce_billing_fields', array($this, 'modify_billing_fields'), 10, 1);
-        add_filter('woocommerce_shipping_fields', array($this, 'modify_shipping_fields'), 10, 1);
+
+        add_filter('woocommerce_checkout_fields', array($this, 'modify_checkout_fields'), 20, 1);
+        add_filter('woocommerce_default_address_fields', array($this, 'modify_address_fields'), 20, 2);
+        add_filter('woocommerce_billing_fields', array($this, 'modify_billing_fields'), 20, 1);
+        add_filter('woocommerce_shipping_fields', array($this, 'modify_shipping_fields'), 20, 1);
         add_filter('woocommerce_enable_order_notes_field', array($this, 'filter_order_notes_field_enabled'), 10, 1);
         add_filter('option_woocommerce_checkout_company_field', array($this, 'filter_checkout_company_field_option'), 10, 1);
         add_filter('default_option_woocommerce_checkout_company_field', array($this, 'filter_checkout_company_field_option'), 10, 1);
@@ -55,53 +53,29 @@ class Giga_CO_Fields {
         add_filter('option_woocommerce_checkout_phone_field', array($this, 'filter_checkout_phone_field_option'), 10, 1);
         add_filter('default_option_woocommerce_checkout_phone_field', array($this, 'filter_checkout_phone_field_option'), 10, 1);
         add_filter('woocommerce_order_button_html', array($this, 'add_custom_fields_to_order'), 10, 1);
+        add_action('woocommerce_checkout_update_order_meta', array(__CLASS__, 'save_custom_field_data'), 10, 1);
     }
 
     /**
-     * Modify checkout fields.
+     * Modify the full checkout field tree.
      *
-     * @param array $fields Checkout fields.
+     * @param array $fields Checkout field groups.
      * @return array
      */
     public function modify_checkout_fields($fields) {
-        if (isset($fields['billing'])) {
-            $fields['billing'] = $this->optimize_phone_field($fields['billing']);
+        $field_config = self::get_normalized_field_config();
+        $field_order  = self::get_normalized_field_order();
+
+        foreach (array('billing', 'shipping', 'order') as $section) {
+            if (!isset($fields[$section]) || !is_array($fields[$section])) {
+                continue;
+            }
+
+            $fields[$section] = $this->apply_section_config($fields[$section], $section, $field_config, $field_order);
         }
 
-        if (isset($fields['order'])) {
-            $fields['order'] = $this->optimize_order_fields($fields['order']);
-        }
-
-        if (!get_option('giga_co_fields_enabled', true)) {
-            return $fields;
-        }
-
-        $fields_to_remove = self::get_normalized_fields_to_remove();
-
-        if (isset($fields['billing'])) {
-            $fields['billing'] = $this->remove_fields($fields['billing'], $fields_to_remove);
-        }
-
-        if (isset($fields['shipping'])) {
-            $fields['shipping'] = $this->remove_fields($fields['shipping'], $fields_to_remove);
-        }
-
-        if (isset($fields['account'])) {
-            $fields['account'] = $this->remove_fields($fields['account'], $fields_to_remove);
-        }
-
-        $fields_to_add = get_option('giga_co_fields_to_add', array());
+        $fields_to_add = Giga_CO_Config::get_option('giga_co_fields_to_add', array());
         $fields        = $this->add_checkout_custom_fields($fields, $fields_to_add);
-
-        $field_order = get_option('giga_co_field_order', array());
-
-        if (isset($fields['billing'])) {
-            $fields['billing'] = $this->reorder_fields($fields['billing'], $field_order);
-        }
-
-        if (isset($fields['shipping'])) {
-            $fields['shipping'] = $this->reorder_fields($fields['shipping'], $field_order);
-        }
 
         return $fields;
     }
@@ -109,21 +83,28 @@ class Giga_CO_Fields {
     /**
      * Modify default address fields.
      *
-     * WooCommerce may call this filter with one or two arguments depending on
-     * the execution path, so the country argument must remain optional.
-     *
-     * @param array  $fields  Address fields.
+     * @param array  $fields Address fields.
      * @param string $country Country code.
      * @return array
      */
     public function modify_address_fields($fields, $country = '') {
-        if (!get_option('giga_co_fields_enabled', true)) {
-            return $fields;
+        $field_config = self::get_normalized_field_config();
+
+        if (!empty($field_config['billing_company']['visible']) || !empty($field_config['shipping_company']['visible'])) {
+            // Keep company field available if either billing or shipping still uses it.
+        } elseif (isset($fields['company'])) {
+            unset($fields['company']);
         }
 
-        $fields_to_remove = self::get_normalized_fields_to_remove();
+        if (!empty($field_config['billing_address_2']['visible']) || !empty($field_config['shipping_address_2']['visible'])) {
+            if (isset($fields['address_2']['required'])) {
+                $fields['address_2']['required'] = false;
+            }
+        } elseif (isset($fields['address_2'])) {
+            unset($fields['address_2']);
+        }
 
-        return $this->remove_default_address_fields($fields, $fields_to_remove);
+        return $fields;
     }
 
     /**
@@ -133,19 +114,12 @@ class Giga_CO_Fields {
      * @return array
      */
     public function modify_billing_fields($fields) {
-        $fields = $this->optimize_phone_field($fields);
-
-        if (!get_option('giga_co_fields_enabled', true)) {
-            return $fields;
-        }
-
-        $fields_to_remove = self::get_normalized_fields_to_remove();
-        $fields           = $this->remove_fields($fields, $fields_to_remove);
-
-        $fields_to_add = get_option('giga_co_fields_to_add', array());
-        $fields        = $this->add_custom_fields($fields, $fields_to_add, 'billing');
-
-        return $fields;
+        return $this->apply_section_config(
+            $fields,
+            'billing',
+            self::get_normalized_field_config(),
+            self::get_normalized_field_order()
+        );
     }
 
     /**
@@ -155,110 +129,96 @@ class Giga_CO_Fields {
      * @return array
      */
     public function modify_shipping_fields($fields) {
-        if (!get_option('giga_co_fields_enabled', true)) {
-            return $fields;
-        }
-
-        $fields_to_remove = self::get_normalized_fields_to_remove();
-        $fields           = $this->remove_fields($fields, $fields_to_remove);
-
-        $fields_to_add = get_option('giga_co_fields_to_add', array());
-        $fields        = $this->add_custom_fields($fields, $fields_to_add, 'shipping');
-
-        return $fields;
-    }
-
-    /**
-     * Remove fields from a field group.
-     *
-     * @param array $fields            Field array.
-     * @param array $fields_to_remove  Removal map.
-     * @return array
-     */
-    private function remove_fields($fields, $fields_to_remove) {
-        foreach ($fields_to_remove as $field_key => $should_remove) {
-            if ($should_remove && isset($fields[$field_key])) {
-                unset($fields[$field_key]);
-            }
-        }
-
-        return $fields;
-    }
-
-    /**
-     * Remove shared default address fields using the billing/shipping choices.
-     *
-     * @param array $fields           Address fields.
-     * @param array $fields_to_remove Removal map.
-     * @return array
-     */
-    private function remove_default_address_fields($fields, $fields_to_remove) {
-        $default_address_map = array(
-            'company'   => array('billing_company', 'shipping_company'),
-            'address_2' => array('billing_address_2', 'shipping_address_2'),
+        return $this->apply_section_config(
+            $fields,
+            'shipping',
+            self::get_normalized_field_config(),
+            self::get_normalized_field_order()
         );
+    }
 
-        foreach ($default_address_map as $address_key => $related_fields) {
-            foreach ($related_fields as $related_field) {
-                if (!empty($fields_to_remove[$related_field]) && isset($fields[$address_key])) {
-                    unset($fields[$address_key]);
-                    break;
-                }
+    /**
+     * Apply configured field changes to a section.
+     *
+     * @param array $fields Section fields.
+     * @param string $section Section slug.
+     * @param array $field_config Normalized config.
+     * @param array $field_order Normalized order.
+     * @return array
+     */
+    private function apply_section_config($fields, $section, $field_config, $field_order) {
+        $fields_module_enabled = Giga_CO_Config::get_option('giga_co_fields_enabled', true);
+
+        foreach ($fields as $field_key => $field_args) {
+            if (!isset($field_config[$field_key])) {
+                continue;
             }
+
+            $field_settings = $field_config[$field_key];
+            $catalog_entry  = self::get_field_catalog_entry($field_key);
+
+            if (!$catalog_entry || $catalog_entry['section'] !== $section) {
+                continue;
+            }
+
+            if (!$fields_module_enabled && !in_array($field_key, array('billing_phone', 'order_comments'), true)) {
+                continue;
+            }
+
+            if (empty($field_settings['visible'])) {
+                unset($fields[$field_key]);
+                continue;
+            }
+
+            $fields[$field_key] = $this->apply_single_field_config($field_args, $field_settings, $field_key);
+        }
+
+        if ($fields_module_enabled) {
+            return $this->reorder_fields($fields, $field_order);
         }
 
         return $fields;
     }
 
     /**
-     * Adjust the billing phone field.
+     * Apply a single field config.
      *
-     * @param array $fields Billing fields.
+     * @param array  $field_args Existing field args.
+     * @param array  $field_settings Config values.
+     * @param string $field_key Field key.
      * @return array
      */
-    private function optimize_phone_field($fields) {
-        if (empty($fields['billing_phone'])) {
-            return $fields;
+    private function apply_single_field_config($field_args, $field_settings, $field_key) {
+        if (!empty($field_settings['label'])) {
+            $field_args['label'] = $field_settings['label'];
         }
 
-        if (get_option('giga_co_fields_enabled', true) && !empty(self::get_normalized_fields_to_remove()['billing_phone'])) {
-            unset($fields['billing_phone']);
-            return $fields;
+        if (array_key_exists('placeholder', $field_settings)) {
+            $field_args['placeholder'] = $field_settings['placeholder'];
         }
 
-        if (!get_option('giga_co_phone_field_required', true)) {
-            $fields['billing_phone']['required'] = false;
-
-            if (isset($fields['billing_phone']['label'])) {
-                $fields['billing_phone']['label'] = __('Phone (optional)', 'giga-checkout-optimizer');
-            }
+        if (array_key_exists('required', $field_settings)) {
+            $field_args['required'] = !empty($field_settings['required']);
         }
 
-        return $fields;
-    }
-
-    /**
-     * Adjust the additional order fields.
-     *
-     * @param array $fields Order fields.
-     * @return array
-     */
-    private function optimize_order_fields($fields) {
-        if (!get_option('giga_co_order_notes_enabled', true) && isset($fields['order_comments'])) {
-            unset($fields['order_comments']);
+        if ('billing_phone' === $field_key && empty($field_settings['required']) && !empty($field_args['label'])) {
+            $clean_label          = preg_replace('/\s*\(optional\)$/i', '', $field_args['label']);
+            $field_args['label']  = trim($clean_label) . ' (' . __('optional', 'giga-checkout-optimizer') . ')';
         }
 
-        return $fields;
+        return $field_args;
     }
 
     /**
      * Keep order notes visibility in sync with plugin settings.
      *
-     * @param bool $enabled Current WooCommerce value.
+     * @param bool $enabled Current value.
      * @return bool
      */
     public function filter_order_notes_field_enabled($enabled) {
-        if (!get_option('giga_co_order_notes_enabled', true)) {
+        $config = self::get_normalized_field_config();
+
+        if (isset($config['order_comments']) && empty($config['order_comments']['visible'])) {
             return false;
         }
 
@@ -272,13 +232,10 @@ class Giga_CO_Fields {
      * @return string
      */
     public function filter_checkout_company_field_option($value) {
-        if (!get_option('giga_co_fields_enabled', true)) {
-            return $value;
-        }
+        $config = self::get_normalized_field_config();
 
-        $fields_to_remove = self::get_normalized_fields_to_remove();
-
-        if (!empty($fields_to_remove['billing_company']) || !empty($fields_to_remove['shipping_company'])) {
+        if ((isset($config['billing_company']) && empty($config['billing_company']['visible']))
+            && (isset($config['shipping_company']) && empty($config['shipping_company']['visible']))) {
             return 'hidden';
         }
 
@@ -292,13 +249,10 @@ class Giga_CO_Fields {
      * @return string
      */
     public function filter_checkout_address_2_field_option($value) {
-        if (!get_option('giga_co_fields_enabled', true)) {
-            return $value;
-        }
+        $config = self::get_normalized_field_config();
 
-        $fields_to_remove = self::get_normalized_fields_to_remove();
-
-        if (!empty($fields_to_remove['billing_address_2']) || !empty($fields_to_remove['shipping_address_2'])) {
+        if ((isset($config['billing_address_2']) && empty($config['billing_address_2']['visible']))
+            && (isset($config['shipping_address_2']) && empty($config['shipping_address_2']['visible']))) {
             return 'hidden';
         }
 
@@ -312,19 +266,21 @@ class Giga_CO_Fields {
      * @return string
      */
     public function filter_checkout_phone_field_option($value) {
-        if (get_option('giga_co_fields_enabled', true) && !empty(self::get_normalized_fields_to_remove()['billing_phone'])) {
+        $config = self::get_normalized_field_config();
+
+        if (isset($config['billing_phone']) && empty($config['billing_phone']['visible'])) {
             return 'hidden';
         }
 
-        return get_option('giga_co_phone_field_required', true) ? 'required' : 'optional';
+        return !empty($config['billing_phone']['required']) ? 'required' : 'optional';
     }
 
     /**
-     * Add custom fields.
+     * Add custom fields to a field set.
      *
-     * @param array  $fields        Field array.
+     * @param array  $fields Existing fields.
      * @param array  $fields_to_add Custom fields.
-     * @param string $type          Optional field type.
+     * @param string $type Field group.
      * @return array
      */
     private function add_custom_fields($fields, $fields_to_add, $type = '') {
@@ -343,11 +299,11 @@ class Giga_CO_Fields {
                 'type'        => $field_config['type'],
                 'label'       => $field_config['label'],
                 'placeholder' => $field_config['placeholder'],
-                'class'       => $field_config['class'],
+                'class'       => array_filter(array($field_config['class'])),
                 'required'    => $field_config['required'],
                 'default'     => $field_config['default'],
                 'custom'      => true,
-                'priority'    => 10,
+                'priority'    => 999,
             );
         }
 
@@ -355,10 +311,10 @@ class Giga_CO_Fields {
     }
 
     /**
-     * Add custom fields into the correct checkout sections.
+     * Add custom fields into the full checkout field tree.
      *
-     * @param array $fields        Checkout field tree.
-     * @param array $fields_to_add Custom fields.
+     * @param array $fields Checkout field tree.
+     * @param array $fields_to_add Custom field definitions.
      * @return array
      */
     private function add_checkout_custom_fields($fields, $fields_to_add) {
@@ -378,9 +334,9 @@ class Giga_CO_Fields {
     }
 
     /**
-     * Reorder fields.
+     * Reorder fields according to the saved order map.
      *
-     * @param array $fields      Field array.
+     * @param array $fields Fields.
      * @param array $field_order Desired order.
      * @return array
      */
@@ -415,7 +371,7 @@ class Giga_CO_Fields {
      * @return string
      */
     public function add_custom_fields_to_order($order_button_html) {
-        $fields_to_add = get_option('giga_co_fields_to_add', array());
+        $fields_to_add = Giga_CO_Config::get_option('giga_co_fields_to_add', array());
 
         if (empty($fields_to_add)) {
             return $order_button_html;
@@ -424,14 +380,19 @@ class Giga_CO_Fields {
         $custom_fields_html = '';
 
         foreach ($fields_to_add as $field) {
-            if (!empty($field['name']) && isset($_POST[$field['name']])) {
-                $value = sanitize_text_field(wp_unslash($_POST[$field['name']]));
-                $custom_fields_html .= sprintf(
-                    '<input type="hidden" name="%s" value="%s" />',
-                    esc_attr($field['name']),
-                    esc_attr($value)
-                );
+            $field_config = Giga_CO_Security::sanitize_field_config($field);
+            $field_name   = $field_config['name'];
+
+            if (empty($field_name) || !Giga_CO_Security::has_post_value($field_name)) {
+                continue;
             }
+
+            $value = Giga_CO_Security::get_post_value($field_name, self::get_custom_field_value_type($field_config), '');
+            $custom_fields_html .= sprintf(
+                '<input type="hidden" name="%s" value="%s" />',
+                esc_attr($field_name),
+                esc_attr($value)
+            );
         }
 
         return $custom_fields_html . $order_button_html;
@@ -443,32 +404,62 @@ class Giga_CO_Fields {
      * @param int $order_id Order ID.
      */
     public static function save_custom_field_data($order_id) {
-        $fields_to_add = get_option('giga_co_fields_to_add', array());
+        $fields_to_add = Giga_CO_Config::get_option('giga_co_fields_to_add', array());
 
         foreach ($fields_to_add as $field) {
-            if (!empty($field['name']) && isset($_POST[$field['name']])) {
-                $value = sanitize_text_field(wp_unslash($_POST[$field['name']]));
-                update_post_meta($order_id, '_' . $field['name'], $value);
+            $field_config = Giga_CO_Security::sanitize_field_config($field);
+            $field_name   = $field_config['name'];
+
+            if (empty($field_name) || !Giga_CO_Security::has_post_value($field_name)) {
+                continue;
             }
+
+            $value = Giga_CO_Security::get_post_value($field_name, self::get_custom_field_value_type($field_config), '');
+            update_post_meta($order_id, '_' . $field_name, $value);
         }
     }
 
     /**
-     * Get field configuration.
+     * Get field configuration for a custom field.
      *
      * @param string $field_key Field key.
      * @return array|false
      */
     public static function get_field_config($field_key) {
-        $fields_to_add = get_option('giga_co_fields_to_add', array());
+        $field_key      = sanitize_key($field_key);
+        $fields_to_add = Giga_CO_Config::get_option('giga_co_fields_to_add', array());
 
         foreach ($fields_to_add as $field) {
-            if (isset($field['name']) && $field['name'] === $field_key) {
-                return $field;
+            $field_config = Giga_CO_Security::sanitize_field_config($field);
+
+            if (!empty($field_config['name']) && $field_config['name'] === $field_key) {
+                return $field_config;
             }
         }
 
         return false;
+    }
+
+    /**
+     * Resolve the expected sanitizer for a custom field submission value.
+     *
+     * @param array $field_config Normalized custom field config.
+     * @return string
+     */
+    private static function get_custom_field_value_type($field_config) {
+        if (empty($field_config['type'])) {
+            return 'text';
+        }
+
+        if ('email' === $field_config['type']) {
+            return 'email';
+        }
+
+        if ('textarea' === $field_config['type']) {
+            return 'textarea';
+        }
+
+        return 'text';
     }
 
     /**
@@ -490,39 +481,276 @@ class Giga_CO_Fields {
     }
 
     /**
-     * Get available billing fields.
+     * Get the supported standard field catalog.
+     *
+     * @return array
+     */
+    public static function get_field_catalog() {
+        return array(
+            'billing_email' => array(
+                'section'             => 'billing',
+                'label'               => __('Email address', 'giga-checkout-optimizer'),
+                'placeholder'         => __('Enter your email address', 'giga-checkout-optimizer'),
+                'required'            => true,
+                'visible'             => true,
+                'supports_visibility' => false,
+                'supports_required'   => true,
+            ),
+            'billing_first_name' => array(
+                'section'             => 'billing',
+                'label'               => __('First name', 'giga-checkout-optimizer'),
+                'placeholder'         => '',
+                'required'            => true,
+                'visible'             => true,
+                'supports_visibility' => false,
+                'supports_required'   => true,
+            ),
+            'billing_last_name' => array(
+                'section'             => 'billing',
+                'label'               => __('Last name', 'giga-checkout-optimizer'),
+                'placeholder'         => '',
+                'required'            => true,
+                'visible'             => true,
+                'supports_visibility' => false,
+                'supports_required'   => true,
+            ),
+            'billing_company' => array(
+                'section'             => 'billing',
+                'label'               => __('Company name', 'giga-checkout-optimizer'),
+                'placeholder'         => '',
+                'required'            => false,
+                'visible'             => true,
+                'supports_visibility' => true,
+                'supports_required'   => true,
+            ),
+            'billing_country' => array(
+                'section'             => 'billing',
+                'label'               => __('Country / Region', 'giga-checkout-optimizer'),
+                'placeholder'         => '',
+                'required'            => true,
+                'visible'             => true,
+                'supports_visibility' => false,
+                'supports_required'   => true,
+            ),
+            'billing_address_1' => array(
+                'section'             => 'billing',
+                'label'               => __('Street address', 'giga-checkout-optimizer'),
+                'placeholder'         => '',
+                'required'            => true,
+                'visible'             => true,
+                'supports_visibility' => false,
+                'supports_required'   => true,
+            ),
+            'billing_address_2' => array(
+                'section'             => 'billing',
+                'label'               => __('Apartment, suite, unit, etc.', 'giga-checkout-optimizer'),
+                'placeholder'         => '',
+                'required'            => false,
+                'visible'             => true,
+                'supports_visibility' => true,
+                'supports_required'   => false,
+            ),
+            'billing_city' => array(
+                'section'             => 'billing',
+                'label'               => __('Town / City', 'giga-checkout-optimizer'),
+                'placeholder'         => '',
+                'required'            => true,
+                'visible'             => true,
+                'supports_visibility' => false,
+                'supports_required'   => true,
+            ),
+            'billing_state' => array(
+                'section'             => 'billing',
+                'label'               => __('State / County', 'giga-checkout-optimizer'),
+                'placeholder'         => '',
+                'required'            => true,
+                'visible'             => true,
+                'supports_visibility' => false,
+                'supports_required'   => true,
+            ),
+            'billing_postcode' => array(
+                'section'             => 'billing',
+                'label'               => __('Postcode / ZIP', 'giga-checkout-optimizer'),
+                'placeholder'         => '',
+                'required'            => true,
+                'visible'             => true,
+                'supports_visibility' => false,
+                'supports_required'   => true,
+            ),
+            'billing_phone' => array(
+                'section'             => 'billing',
+                'label'               => __('Phone', 'giga-checkout-optimizer'),
+                'placeholder'         => '',
+                'required'            => true,
+                'visible'             => true,
+                'supports_visibility' => true,
+                'supports_required'   => true,
+            ),
+            'shipping_first_name' => array(
+                'section'             => 'shipping',
+                'label'               => __('First name', 'giga-checkout-optimizer'),
+                'placeholder'         => '',
+                'required'            => true,
+                'visible'             => true,
+                'supports_visibility' => false,
+                'supports_required'   => true,
+            ),
+            'shipping_last_name' => array(
+                'section'             => 'shipping',
+                'label'               => __('Last name', 'giga-checkout-optimizer'),
+                'placeholder'         => '',
+                'required'            => true,
+                'visible'             => true,
+                'supports_visibility' => false,
+                'supports_required'   => true,
+            ),
+            'shipping_company' => array(
+                'section'             => 'shipping',
+                'label'               => __('Company name', 'giga-checkout-optimizer'),
+                'placeholder'         => '',
+                'required'            => false,
+                'visible'             => true,
+                'supports_visibility' => true,
+                'supports_required'   => true,
+            ),
+            'shipping_country' => array(
+                'section'             => 'shipping',
+                'label'               => __('Country / Region', 'giga-checkout-optimizer'),
+                'placeholder'         => '',
+                'required'            => true,
+                'visible'             => true,
+                'supports_visibility' => false,
+                'supports_required'   => true,
+            ),
+            'shipping_address_1' => array(
+                'section'             => 'shipping',
+                'label'               => __('Street address', 'giga-checkout-optimizer'),
+                'placeholder'         => '',
+                'required'            => true,
+                'visible'             => true,
+                'supports_visibility' => false,
+                'supports_required'   => true,
+            ),
+            'shipping_address_2' => array(
+                'section'             => 'shipping',
+                'label'               => __('Apartment, suite, unit, etc.', 'giga-checkout-optimizer'),
+                'placeholder'         => '',
+                'required'            => false,
+                'visible'             => true,
+                'supports_visibility' => true,
+                'supports_required'   => false,
+            ),
+            'shipping_city' => array(
+                'section'             => 'shipping',
+                'label'               => __('Town / City', 'giga-checkout-optimizer'),
+                'placeholder'         => '',
+                'required'            => true,
+                'visible'             => true,
+                'supports_visibility' => false,
+                'supports_required'   => true,
+            ),
+            'shipping_state' => array(
+                'section'             => 'shipping',
+                'label'               => __('State / County', 'giga-checkout-optimizer'),
+                'placeholder'         => '',
+                'required'            => true,
+                'visible'             => true,
+                'supports_visibility' => false,
+                'supports_required'   => true,
+            ),
+            'shipping_postcode' => array(
+                'section'             => 'shipping',
+                'label'               => __('Postcode / ZIP', 'giga-checkout-optimizer'),
+                'placeholder'         => '',
+                'required'            => true,
+                'visible'             => true,
+                'supports_visibility' => false,
+                'supports_required'   => true,
+            ),
+            'order_comments' => array(
+                'section'             => 'order',
+                'label'               => __('Order notes', 'giga-checkout-optimizer'),
+                'placeholder'         => __('Notes about your order, e.g. special notes for delivery.', 'giga-checkout-optimizer'),
+                'required'            => false,
+                'visible'             => true,
+                'supports_visibility' => true,
+                'supports_required'   => false,
+            ),
+        );
+    }
+
+    /**
+     * Get a single catalog entry.
+     *
+     * @param string $field_key Field key.
+     * @return array|null
+     */
+    public static function get_field_catalog_entry($field_key) {
+        $catalog = self::get_field_catalog();
+
+        return isset($catalog[$field_key]) ? $catalog[$field_key] : null;
+    }
+
+    /**
+     * Get configurable fields for a section.
+     *
+     * @param string $section Section slug.
+     * @return array
+     */
+    public static function get_configurable_fields_by_section($section) {
+        return array_filter(
+            self::get_field_catalog(),
+            function($field) use ($section) {
+                return isset($field['section']) && $field['section'] === $section;
+            }
+        );
+    }
+
+    /**
+     * Get safe removable billing fields.
      *
      * @return array
      */
     public static function get_available_billing_fields() {
         return array(
-            'billing_company'    => __('Company Name', 'giga-checkout-optimizer'),
-            'billing_address_2'  => __('Address Line 2', 'giga-checkout-optimizer'),
-            'billing_phone'      => __('Phone', 'giga-checkout-optimizer'),
+            'billing_company'   => __('Company Name', 'giga-checkout-optimizer'),
+            'billing_address_2' => __('Address Line 2', 'giga-checkout-optimizer'),
+            'billing_phone'     => __('Phone', 'giga-checkout-optimizer'),
         );
     }
 
     /**
-     * Get available shipping fields.
+     * Get safe removable shipping fields.
      *
      * @return array
      */
     public static function get_available_shipping_fields() {
         return array(
-            'shipping_company'    => __('Company Name', 'giga-checkout-optimizer'),
-            'shipping_address_2'  => __('Address Line 2', 'giga-checkout-optimizer'),
+            'shipping_company'   => __('Company Name', 'giga-checkout-optimizer'),
+            'shipping_address_2' => __('Address Line 2', 'giga-checkout-optimizer'),
         );
     }
 
     /**
-     * Get normalized field-removal settings using only the supported safe keys.
+     * Get safe removable order fields.
      *
-     * @param array|null $settings Optional raw settings array.
+     * @return array
+     */
+    public static function get_available_order_fields() {
+        return array(
+            'order_comments' => __('Order Notes', 'giga-checkout-optimizer'),
+        );
+    }
+
+    /**
+     * Get normalized field-removal settings.
+     *
+     * @param array|null $settings Optional raw settings.
      * @return array
      */
     public static function get_normalized_fields_to_remove($settings = null) {
         if (null === $settings) {
-            $settings = get_option('giga_co_fields_to_remove', array());
+            $settings = Giga_CO_Config::get_option('giga_co_fields_to_remove', array());
         }
 
         if (!is_array($settings)) {
@@ -531,7 +759,8 @@ class Giga_CO_Fields {
 
         $supported_fields = array_merge(
             array_keys(self::get_available_billing_fields()),
-            array_keys(self::get_available_shipping_fields())
+            array_keys(self::get_available_shipping_fields()),
+            array_keys(self::get_available_order_fields())
         );
 
         $normalized = array_fill_keys($supported_fields, false);
@@ -544,14 +773,137 @@ class Giga_CO_Fields {
     }
 
     /**
-     * Migrate older field-removal settings to the current supported shape.
+     * Get default field config.
+     *
+     * @return array
+     */
+    public static function get_default_field_config() {
+        $defaults = array();
+
+        foreach (self::get_field_catalog() as $field_key => $field) {
+            $defaults[$field_key] = array(
+                'label'       => $field['label'],
+                'placeholder' => $field['placeholder'],
+                'required'    => !empty($field['required']),
+                'visible'     => !empty($field['visible']),
+            );
+        }
+
+        return $defaults;
+    }
+
+    /**
+     * Get normalized field config.
+     *
+     * @param array|null $settings Optional raw settings.
+     * @return array
+     */
+    public static function get_normalized_field_config($settings = null) {
+        $defaults         = self::get_default_field_config();
+        $legacy_removals  = self::get_normalized_fields_to_remove();
+
+        if (null === $settings) {
+            $settings = Giga_CO_Config::get_option('giga_co_field_config', array());
+        }
+
+        if (!is_array($settings)) {
+            $settings = array();
+        }
+
+        $normalized = array();
+
+        foreach (self::get_field_catalog() as $field_key => $field) {
+            $raw = isset($settings[$field_key]) && is_array($settings[$field_key]) ? $settings[$field_key] : array();
+
+            $visible = $defaults[$field_key]['visible'];
+            if (isset($field['supports_visibility']) && $field['supports_visibility'] && array_key_exists($field_key, $legacy_removals) && $legacy_removals[$field_key]) {
+                $visible = false;
+            }
+            if (array_key_exists('visible', $raw) && $field['supports_visibility']) {
+                $visible = !empty($raw['visible']);
+            }
+
+            $required = $defaults[$field_key]['required'];
+            if ('billing_phone' === $field_key && !Giga_CO_Config::get_option('giga_co_phone_field_required', true)) {
+                $required = false;
+            }
+            if (array_key_exists('required', $raw) && $field['supports_required']) {
+                $required = !empty($raw['required']);
+            }
+
+            if ('order_comments' === $field_key && !Giga_CO_Config::get_option('giga_co_order_notes_enabled', true)) {
+                $visible = false;
+            }
+
+            $normalized[$field_key] = array(
+                'label'       => isset($raw['label']) ? sanitize_text_field($raw['label']) : $defaults[$field_key]['label'],
+                'placeholder' => isset($raw['placeholder']) ? sanitize_text_field($raw['placeholder']) : $defaults[$field_key]['placeholder'],
+                'required'    => $required,
+                'visible'     => $visible,
+            );
+        }
+
+        return $normalized;
+    }
+
+    /**
+     * Get normalized field order.
+     *
+     * @param array|null $settings Optional raw order.
+     * @return array
+     */
+    public static function get_normalized_field_order($settings = null) {
+        if (null === $settings) {
+            $settings = Giga_CO_Config::get_option('giga_co_field_order', array());
+        }
+
+        if (!is_array($settings)) {
+            $settings = array();
+        }
+
+        $supported = array_keys(self::get_field_catalog());
+        $cleaned   = array();
+
+        foreach ($settings as $field_key) {
+            $field_key = sanitize_key($field_key);
+
+            if ($field_key && in_array($field_key, $supported, true) && !in_array($field_key, $cleaned, true)) {
+                $cleaned[] = $field_key;
+            }
+        }
+
+        foreach ($supported as $field_key) {
+            if (!in_array($field_key, $cleaned, true)) {
+                $cleaned[] = $field_key;
+            }
+        }
+
+        return $cleaned;
+    }
+
+    /**
+     * Migrate legacy settings into the new field config format.
      */
     private function maybe_migrate_legacy_settings() {
-        $raw_settings        = get_option('giga_co_fields_to_remove', array());
-        $normalized_settings = self::get_normalized_fields_to_remove($raw_settings);
+        $raw_config        = get_option('giga_co_field_config', array());
+        $normalized_config = self::get_normalized_field_config($raw_config);
 
-        if ($raw_settings !== $normalized_settings) {
-            update_option('giga_co_fields_to_remove', $normalized_settings);
+        if ($raw_config !== $normalized_config) {
+            update_option('giga_co_field_config', $normalized_config);
+        }
+
+        $raw_removals        = get_option('giga_co_fields_to_remove', array());
+        $normalized_removals = self::get_normalized_fields_to_remove($raw_removals);
+
+        if ($raw_removals !== $normalized_removals) {
+            update_option('giga_co_fields_to_remove', $normalized_removals);
+        }
+
+        $raw_order        = get_option('giga_co_field_order', array());
+        $normalized_order = self::get_normalized_field_order($raw_order);
+
+        if ($raw_order !== $normalized_order) {
+            update_option('giga_co_field_order', $normalized_order);
         }
     }
 }

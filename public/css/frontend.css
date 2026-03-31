@@ -1,0 +1,175 @@
+/**
+ * Giga Checkout Optimizer - Frontend Styles
+ *
+ * Shared checkout refinements, multi-step visuals, and inline validation.
+ *
+ * @package Giga_Checkout_Optimizer
+ * @since 1.0.0
+ */
+
+.woocommerce form .form-row.giga-co-email-field label {
+    font-weight: 700;
+    letter-spacing: 0.01em;
+}
+
+.woocommerce-checkout,
+.woocommerce-page.woocommerce-checkout {
+    --giga-progress-accent: #1d7a63;
+    --giga-progress-active-surface: #eef6f3;
+    --giga-progress-inactive-surface: #f7f6f3;
+    --giga-progress-radius: 18px;
+    --giga-progress-index-radius: 50%;
+}
+
+.woocommerce form .form-row.giga-co-email-field .input-text {
+    transition: border-color 0.2s ease, box-shadow 0.2s ease, background-color 0.2s ease;
+}
+
+.woocommerce form .form-row.giga-co-email-field-priority .input-text {
+    border-color: #1d7a63;
+    background: #f6fcf9;
+    box-shadow: 0 0 0 1px rgba(29, 122, 99, 0.12);
+}
+
+.woocommerce form .form-row.giga-co-email-field-priority .description {
+    color: #49626f;
+    font-size: 0.92em;
+}
+
+.woocommerce form .form-row.giga-co-email-field-priority:focus-within .input-text,
+.woocommerce form .form-row.giga-co-email-field-priority .input-text:focus {
+    border-color: #155746;
+    box-shadow: 0 0 0 3px rgba(29, 122, 99, 0.16);
+}
+
+.woocommerce form .form-row.giga-co-email-field-standard .description {
+    color: #5f6f79;
+}
+
+.giga-co-hidden-field,
+.giga-co-hidden-step {
+    display: none !important;
+}
+
+.woocommerce form .form-row.giga-co-phone-optional label,
+.wc-block-components-address-form__phone.giga-co-phone-optional label {
+    color: #49626f;
+}
+
+.giga-co-progress {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 12px;
+    margin: 0 0 24px;
+    padding: 16px;
+    border: 1px solid rgba(21, 48, 71, 0.12);
+    border-radius: var(--giga-progress-radius);
+    background: linear-gradient(180deg, #fffdf9 0%, #ffffff 100%);
+}
+
+.giga-co-progress-step {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 10px 12px;
+    border-radius: calc(var(--giga-progress-radius) - 4px);
+    color: #6d7b86;
+    background: var(--giga-progress-inactive-surface);
+    transition: background-color 0.18s ease, color 0.18s ease, transform 0.18s ease;
+}
+
+.giga-co-progress-step.is-active {
+    color: #153047;
+    background: var(--giga-progress-active-surface);
+    transform: translateY(-1px);
+}
+
+.giga-co-progress-step.is-complete {
+    color: var(--giga-progress-accent);
+    background: var(--giga-progress-active-surface);
+}
+
+.giga-co-progress-index {
+    width: 28px;
+    height: 28px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: var(--giga-progress-index-radius);
+    font-size: 0.86rem;
+    font-weight: 700;
+    color: #fff;
+    background: #8a949b;
+}
+
+.giga-co-progress-step.is-active .giga-co-progress-index,
+.giga-co-progress-step.is-complete .giga-co-progress-index {
+    background: var(--giga-progress-accent);
+}
+
+.giga-co-progress-label {
+    font-size: 0.95rem;
+    font-weight: 600;
+}
+
+.giga-co-step-actions {
+    display: flex;
+    justify-content: space-between;
+    gap: 12px;
+    margin: 22px 0 18px;
+}
+
+.giga-co-step-actions .button {
+    min-height: 42px;
+    padding: 10px 18px;
+    border-radius: 999px;
+}
+
+.giga-co-inline-error {
+    display: block;
+    margin-top: 6px;
+    color: #b64242;
+    font-size: 0.86rem;
+}
+
+.giga-co-field-invalid .input-text,
+.giga-co-field-invalid input,
+.giga-co-field-invalid textarea,
+.giga-co-field-invalid select {
+    border-color: #c84b4b !important;
+    box-shadow: 0 0 0 3px rgba(200, 75, 75, 0.12) !important;
+}
+
+.giga-co-email-consent {
+    margin-top: 12px;
+    padding: 12px 14px;
+    border: 1px solid rgba(21, 48, 71, 0.1);
+    border-radius: 14px;
+    background: #f8fafb;
+}
+
+.giga-co-email-consent label {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    color: #4f6472;
+    font-size: 0.94rem;
+}
+
+.giga-co-order-summary-live {
+    border-radius: 18px;
+}
+
+@media (max-width: 782px) {
+    .giga-co-progress {
+        grid-template-columns: 1fr;
+    }
+
+    .giga-co-step-actions {
+        flex-direction: column-reverse;
+    }
+
+    .giga-co-step-actions .button {
+        width: 100%;
+    }
+}

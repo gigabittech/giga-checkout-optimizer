@@ -2,20 +2,16 @@
 /**
  * Giga Checkout Optimizer - Trust Badges Feature Class
  *
- * Handles trust badge display and configuration.
+ * Handles trust badge display, configuration, and lightweight runtime styling.
  *
  * @package Giga_Checkout_Optimizer
  * @since 1.0.0
  */
 
-// Exit if accessed directly.
 if (!defined('ABSPATH')) {
     exit;
 }
 
-/**
- * Class Giga_CO_Trust_Badges
- */
 class Giga_CO_Trust_Badges {
 
     /**
@@ -43,8 +39,10 @@ class Giga_CO_Trust_Badges {
      */
     private function __construct() {
         $this->maybe_migrate_legacy_settings();
-        add_action('woocommerce_before_checkout_form', array($this, 'display_top_trust_badges'), 10);
-        add_action('woocommerce_after_checkout_billing_form', array($this, 'display_bottom_trust_badges'), 10);
+
+        add_action('woocommerce_before_checkout_form', array($this, 'display_top_trust_badges'), 8);
+        add_action('woocommerce_review_order_before_payment', array($this, 'display_below_payment_trust_badges'), 8);
+        add_action('woocommerce_review_order_after_submit', array($this, 'display_below_order_button_trust_badges'), 8);
         add_action('wp_enqueue_scripts', array($this, 'enqueue_assets'));
     }
 
@@ -55,35 +53,36 @@ class Giga_CO_Trust_Badges {
      */
     public static function get_trust_badges() {
         return array(
-            'secure_checkout' => array(
-                'name'     => __('Secure Checkout', 'giga-checkout-optimizer'),
+            'payment_security' => array(
+                'name'     => __('Payment Security Badge', 'giga-checkout-optimizer'),
                 'icon'     => 'lock',
-                'text'     => __('Your payment information is secure', 'giga-checkout-optimizer'),
+                'text'     => __('Secure 256-bit SSL encrypted checkout', 'giga-checkout-optimizer'),
                 'position' => 'top',
+            ),
+            'payment_logos' => array(
+                'name'     => __('Payment Method Logos', 'giga-checkout-optimizer'),
+                'icon'     => 'credit-card',
+                'text'     => __('Accepted payment methods', 'giga-checkout-optimizer'),
+                'position' => 'below_payment_form',
             ),
             'money_back_guarantee' => array(
-                'name'     => __('Money Back Guarantee', 'giga-checkout-optimizer'),
+                'name'     => __('Money-Back Guarantee', 'giga-checkout-optimizer'),
                 'icon'     => 'shield',
-                'text'     => __('30-day money back guarantee', 'giga-checkout-optimizer'),
-                'position' => 'top',
+                'text'     => __('30-day money-back guarantee', 'giga-checkout-optimizer'),
+                'position' => 'below_payment_form',
             ),
-            'free_shipping' => array(
-                'name'     => __('Free Shipping', 'giga-checkout-optimizer'),
-                'icon'     => 'truck',
-                'text'     => __('Free shipping on orders over $50', 'giga-checkout-optimizer'),
-                'position' => 'bottom',
+            'customer_count' => array(
+                'name'     => __('Customer Count', 'giga-checkout-optimizer'),
+                'icon'     => 'users',
+                'text'     => __('Join 10,000+ happy customers', 'giga-checkout-optimizer'),
+                'position' => 'below_order_button',
+                'count'    => 10000,
             ),
-            'ssl_secured' => array(
-                'name'     => __('SSL Secured', 'giga-checkout-optimizer'),
+            'ssl_indicator' => array(
+                'name'     => __('SSL Indicator', 'giga-checkout-optimizer'),
                 'icon'     => 'shield-check',
-                'text'     => __('256-bit SSL encryption', 'giga-checkout-optimizer'),
-                'position' => 'bottom',
-            ),
-            'customer_support' => array(
-                'name'     => __('Customer Support', 'giga-checkout-optimizer'),
-                'icon'     => 'headset',
-                'text'     => __('24/7 customer support available', 'giga-checkout-optimizer'),
-                'position' => 'bottom',
+                'text'     => __('Your data is protected', 'giga-checkout-optimizer'),
+                'position' => 'below_order_button',
             ),
         );
     }
@@ -103,8 +102,10 @@ class Giga_CO_Trust_Badges {
                 continue;
             }
 
-            $badge['text']     = $saved_settings[$badge_id]['text'];
-            $badge['position'] = $saved_settings[$badge_id]['position'];
+            $badge['text']            = $saved_settings[$badge_id]['text'];
+            $badge['position']        = $saved_settings[$badge_id]['position'];
+            $badge['custom_selector'] = $saved_settings[$badge_id]['custom_selector'];
+            $badge['count']           = isset($saved_settings[$badge_id]['count']) ? (int) $saved_settings[$badge_id]['count'] : 0;
 
             $badges[$badge_id] = $badge;
         }
@@ -126,7 +127,7 @@ class Giga_CO_Trust_Badges {
      *
      * @param string $position Position slug.
      */
-    public function display_trust_badges($position = 'bottom') {
+    public function display_trust_badges($position) {
         echo self::get_trust_badges_markup($position);
     }
 
@@ -136,8 +137,8 @@ class Giga_CO_Trust_Badges {
      * @param string $position Position slug.
      * @return string
      */
-    public static function get_trust_badges_markup($position = 'bottom') {
-        if (!get_option('giga_co_trust_badges_enabled', true)) {
+    public static function get_trust_badges_markup($position = 'below_payment_form') {
+        if (!Giga_CO_Config::get_option('giga_co_trust_badges_enabled', true)) {
             return '';
         }
 
@@ -158,10 +159,15 @@ class Giga_CO_Trust_Badges {
             return '';
         }
 
-        $html = '<div class="giga-co-trust-badges giga-co-trust-badges-' . esc_attr($position) . '">';
+        $style_settings = self::get_style_settings();
+        $html           = sprintf(
+            '<div class="giga-co-trust-badges giga-co-trust-badges-%1$s" data-position="%1$s" style="%2$s">',
+            esc_attr($position),
+            esc_attr(self::get_style_attribute($style_settings))
+        );
 
         foreach ($position_badges as $badge_id => $badge) {
-            $html .= self::render_trust_badge($badge_id, $badge);
+            $html .= self::render_trust_badge($badge_id, $badge, $style_settings);
         }
 
         $html .= '</div>';
@@ -170,57 +176,205 @@ class Giga_CO_Trust_Badges {
     }
 
     /**
-     * Display trust badges above the checkout form.
+     * Get custom selector badge injections.
+     *
+     * @return array
+     */
+    public static function get_custom_selector_badges() {
+        $items = array();
+
+        foreach (self::get_enabled_trust_badges() as $badge_id => $badge) {
+            if ('custom_selector' !== $badge['position'] || empty($badge['custom_selector'])) {
+                continue;
+            }
+
+            $items[] = array(
+                'selector' => $badge['custom_selector'],
+                'markup'   => self::get_single_badge_markup($badge_id, $badge),
+            );
+        }
+
+        return $items;
+    }
+
+    /**
+     * Get a single badge markup fragment.
+     *
+     * @param string $badge_id Badge identifier.
+     * @param array  $badge Badge config.
+     * @return string
+     */
+    public static function get_single_badge_markup($badge_id, $badge) {
+        return self::render_trust_badge($badge_id, $badge, self::get_style_settings());
+    }
+
+    /**
+     * Display top badges.
      */
     public function display_top_trust_badges() {
         $this->display_trust_badges('top');
     }
 
     /**
-     * Display trust badges below the billing area.
+     * Display badges below the payment form.
      */
-    public function display_bottom_trust_badges() {
-        $this->display_trust_badges('bottom');
+    public function display_below_payment_trust_badges() {
+        $this->display_trust_badges('below_payment_form');
     }
 
     /**
-     * Render a trust badge.
+     * Display badges below the order button.
+     */
+    public function display_below_order_button_trust_badges() {
+        $this->display_trust_badges('below_order_button');
+    }
+
+    /**
+     * Render a single badge.
      *
      * @param string $badge_id Badge identifier.
-     * @param array  $badge    Badge configuration.
+     * @param array  $badge Badge config.
+     * @param array  $style_settings Global style settings.
      * @return string
      */
-    private static function render_trust_badge($badge_id, $badge) {
-        $icon = self::get_badge_icon($badge['icon']);
-        $text = esc_html($badge['text']);
+    private static function render_trust_badge($badge_id, $badge, $style_settings) {
+        $content = self::get_badge_body($badge_id, $badge);
+        $icon    = self::get_badge_icon($badge['icon'], $style_settings['icon_style']);
 
-        $html = sprintf(
-            '<div class="giga-co-trust-badge giga-co-trust-badge-%s" data-badge-id="%s" aria-label="%s">',
+        return sprintf(
+            '<div class="giga-co-trust-badge giga-co-trust-badge-%1$s" data-badge-id="%1$s">%2$s<div class="giga-co-trust-badge-copy">%3$s</div></div>',
             esc_attr($badge_id),
-            esc_attr($badge_id),
-            esc_attr($badge['name'])
+            sprintf('<div class="giga-co-trust-badge-icon">%s</div>', $icon),
+            $content
         );
+    }
 
-        $html .= sprintf('<div class="giga-co-trust-badge-icon">%s</div>', $icon);
-        $html .= sprintf('<div class="giga-co-trust-badge-text">%s</div>', $text);
-        $html .= '</div>';
+    /**
+     * Get badge body HTML.
+     *
+     * @param string $badge_id Badge identifier.
+     * @param array  $badge Badge config.
+     * @return string
+     */
+    private static function get_badge_body($badge_id, $badge) {
+        switch ($badge_id) {
+            case 'payment_logos':
+                return sprintf(
+                    '<div class="giga-co-trust-badge-text">%1$s</div><div class="giga-co-payment-logos">%2$s</div>',
+                    esc_html($badge['text']),
+                    self::render_payment_logos()
+                );
 
-        return $html;
+            case 'customer_count':
+                return sprintf(
+                    '<div class="giga-co-trust-badge-text">%s</div>',
+                    esc_html(self::format_customer_count_text($badge))
+                );
+
+            case 'ssl_indicator':
+                return sprintf(
+                    '<div class="giga-co-trust-badge-text">%s</div><small class="giga-co-trust-badge-meta">%s</small>',
+                    esc_html($badge['text']),
+                    esc_html(is_ssl() ? __('SSL certificate detected', 'giga-checkout-optimizer') : __('SSL certificate not detected', 'giga-checkout-optimizer'))
+                );
+
+            default:
+                return sprintf('<div class="giga-co-trust-badge-text">%s</div>', esc_html($badge['text']));
+        }
+    }
+
+    /**
+     * Format customer count copy.
+     *
+     * @param array $badge Badge config.
+     * @return string
+     */
+    private static function format_customer_count_text($badge) {
+        $count = !empty($badge['count']) ? (int) $badge['count'] : 10000;
+        $text  = !empty($badge['text']) ? $badge['text'] : __('Join 10,000+ happy customers', 'giga-checkout-optimizer');
+
+        if (false !== strpos($text, '{count}')) {
+            return str_replace('{count}', number_format_i18n($count), $text);
+        }
+
+        return $text;
+    }
+
+    /**
+     * Render payment logo pills based on installed gateways.
+     *
+     * @return string
+     */
+    private static function render_payment_logos() {
+        $brands = self::get_gateway_brand_labels();
+        $markup = '';
+
+        foreach ($brands as $brand) {
+            $markup .= sprintf('<span class="giga-co-payment-logo-pill">%s</span>', esc_html($brand));
+        }
+
+        return $markup;
+    }
+
+    /**
+     * Get brand labels for available gateways.
+     *
+     * @return array
+     */
+    private static function get_gateway_brand_labels() {
+        $labels = array();
+
+        if (function_exists('WC') && WC() && method_exists(WC(), 'payment_gateways')) {
+            $gateways = WC()->payment_gateways()->get_available_payment_gateways();
+
+            foreach ($gateways as $gateway_id => $gateway) {
+                $id    = strtolower((string) $gateway_id);
+                $title = isset($gateway->title) ? wp_strip_all_tags($gateway->title) : ucfirst($id);
+
+                if (false !== strpos($id, 'stripe')) {
+                    $labels = array_merge($labels, array('Visa', 'Mastercard', 'Amex', 'Discover', 'Stripe'));
+                    continue;
+                }
+
+                if (false !== strpos($id, 'paypal')) {
+                    $labels[] = 'PayPal';
+                    continue;
+                }
+
+                if (false !== strpos($id, 'woo') && false !== strpos($id, 'payments')) {
+                    $labels[] = 'WooPay';
+                    continue;
+                }
+
+                $labels[] = $title;
+            }
+        }
+
+        if (empty($labels)) {
+            $labels = array('Visa', 'Mastercard', 'Amex', 'PayPal');
+        }
+
+        return array_values(array_unique($labels));
     }
 
     /**
      * Get badge icon SVG.
      *
      * @param string $icon_name Icon name.
+     * @param string $icon_style Icon style.
      * @return string
      */
-    private static function get_badge_icon($icon_name) {
+    private static function get_badge_icon($icon_name, $icon_style = 'outline') {
+        $is_filled = 'filled' === $icon_style;
+        $fill      = $is_filled ? 'currentColor' : 'none';
+        $stroke    = $is_filled ? 'rgba(255,255,255,0.2)' : 'currentColor';
+
         $icons = array(
-            'lock' => '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true" focusable="false"><rect x="5" y="11" width="14" height="10" rx="2" ry="2"></rect><path d="M8 11V8a4 4 0 0 1 8 0v3"></path></svg>',
-            'shield' => '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true" focusable="false"><path d="M12 3l7 3v6c0 5-3.5 8-7 9-3.5-1-7-4-7-9V6l7-3z"></path></svg>',
-            'shield-check' => '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true" focusable="false"><path d="M12 3l7 3v6c0 5-3.5 8-7 9-3.5-1-7-4-7-9V6l7-3z"></path><path d="m9 12 2 2 4-4"></path></svg>',
-            'truck' => '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true" focusable="false"><path d="M3 7h11v8H3z"></path><path d="M14 10h3l3 3v2h-6z"></path><circle cx="7.5" cy="18.5" r="1.5"></circle><circle cx="17.5" cy="18.5" r="1.5"></circle></svg>',
-            'headset' => '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true" focusable="false"><path d="M4 12a8 8 0 0 1 16 0"></path><rect x="3" y="12" width="4" height="7" rx="2" ry="2"></rect><rect x="17" y="12" width="4" height="7" rx="2" ry="2"></rect><path d="M7 19a5 5 0 0 0 10 0"></path></svg>',
+            'lock' => sprintf('<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="%1$s" stroke="%2$s" stroke-width="1.7" aria-hidden="true" focusable="false"><rect x="5" y="11" width="14" height="10" rx="2"></rect><path d="M8 11V8a4 4 0 0 1 8 0v3"></path></svg>', esc_attr($fill), esc_attr($stroke)),
+            'shield' => sprintf('<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="%1$s" stroke="%2$s" stroke-width="1.7" aria-hidden="true" focusable="false"><path d="M12 3l7 3v6c0 5-3.5 8-7 9-3.5-1-7-4-7-9V6l7-3z"></path></svg>', esc_attr($fill), esc_attr($stroke)),
+            'shield-check' => sprintf('<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="%1$s" stroke="%2$s" stroke-width="1.7" aria-hidden="true" focusable="false"><path d="M12 3l7 3v6c0 5-3.5 8-7 9-3.5-1-7-4-7-9V6l7-3z"></path><path d="m9 12 2 2 4-4"></path></svg>', esc_attr($fill), esc_attr($stroke)),
+            'users' => sprintf('<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="%1$s" stroke="%2$s" stroke-width="1.7" aria-hidden="true" focusable="false"><path d="M16 21v-2a4 4 0 0 0-4-4H7a4 4 0 0 0-4 4v2"></path><circle cx="9" cy="7" r="4"></circle><path d="M22 21v-2a4 4 0 0 0-3-3.87"></path><path d="M16 3.13a4 4 0 0 1 0 7.75"></path></svg>', esc_attr($fill), esc_attr($stroke)),
+            'credit-card' => sprintf('<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="%1$s" stroke="%2$s" stroke-width="1.7" aria-hidden="true" focusable="false"><rect x="2" y="5" width="20" height="14" rx="2"></rect><path d="M2 10h20"></path></svg>', esc_attr($fill), esc_attr($stroke)),
         );
 
         return isset($icons[$icon_name]) ? $icons[$icon_name] : '';
@@ -230,13 +384,13 @@ class Giga_CO_Trust_Badges {
      * Enqueue frontend assets.
      */
     public function enqueue_assets() {
-        if (!is_checkout() || !get_option('giga_co_trust_badges_enabled', true)) {
+        if (!function_exists('is_checkout') || !is_checkout() || !Giga_CO_Config::get_option('giga_co_trust_badges_enabled', true)) {
             return;
         }
 
         wp_enqueue_style(
             'giga-co-trust-badges',
-            GIGA_CO_PLUGIN_URL . 'assets/css/trust-badges.css',
+            GIGA_CO_PUBLIC_URL . 'css/trust-badges.css',
             array(),
             GIGA_CO_VERSION
         );
@@ -249,8 +403,10 @@ class Giga_CO_Trust_Badges {
      */
     public static function get_positions() {
         return array(
-            'top'    => __('Top of Checkout', 'giga-checkout-optimizer'),
-            'bottom' => __('Below Billing Fields', 'giga-checkout-optimizer'),
+            'top'                => __('Top of checkout', 'giga-checkout-optimizer'),
+            'below_payment_form' => __('Below payment methods', 'giga-checkout-optimizer'),
+            'below_order_button' => __('Below order button', 'giga-checkout-optimizer'),
+            'custom_selector'    => __('Custom CSS selector', 'giga-checkout-optimizer'),
         );
     }
 
@@ -264,7 +420,7 @@ class Giga_CO_Trust_Badges {
         $defaults = self::get_trust_badges();
 
         if (null === $saved_settings) {
-            $saved_settings = get_option('giga_co_trust_badges', array());
+            $saved_settings = Giga_CO_Config::get_option('giga_co_trust_badges', array());
         }
 
         if (!is_array($saved_settings)) {
@@ -272,30 +428,17 @@ class Giga_CO_Trust_Badges {
         }
 
         $normalized = array();
+        $positions  = array_keys(self::get_positions());
 
         foreach ($defaults as $badge_id => $badge) {
-            $raw_value = isset($saved_settings[$badge_id]) ? $saved_settings[$badge_id] : null;
-
-            if (is_bool($raw_value)) {
-                $raw_value = array(
-                    'enabled' => $raw_value,
-                );
-            }
-
-            if (!is_array($raw_value)) {
-                $raw_value = array();
-            }
+            $raw = isset($saved_settings[$badge_id]) && is_array($saved_settings[$badge_id]) ? $saved_settings[$badge_id] : array();
 
             $normalized[$badge_id] = array(
-                'enabled'  => array_key_exists($badge_id, $saved_settings)
-                    ? !empty($raw_value['enabled'])
-                    : true,
-                'text'     => !empty($raw_value['text'])
-                    ? sanitize_text_field($raw_value['text'])
-                    : $badge['text'],
-                'position' => !empty($raw_value['position']) && in_array($raw_value['position'], array('top', 'bottom'), true)
-                    ? $raw_value['position']
-                    : $badge['position'],
+                'enabled'         => array_key_exists($badge_id, $saved_settings) ? !empty($raw['enabled']) : true,
+                'text'            => !empty($raw['text']) ? sanitize_text_field($raw['text']) : $badge['text'],
+                'position'        => !empty($raw['position']) && in_array($raw['position'], $positions, true) ? $raw['position'] : $badge['position'],
+                'custom_selector' => !empty($raw['custom_selector']) ? sanitize_text_field($raw['custom_selector']) : '',
+                'count'           => !empty($raw['count']) ? absint($raw['count']) : (!empty($badge['count']) ? absint($badge['count']) : 0),
             );
         }
 
@@ -303,21 +446,49 @@ class Giga_CO_Trust_Badges {
     }
 
     /**
-     * Update trust badge configuration.
+     * Get global badge style settings.
      *
-     * @param array $config Badge configuration.
-     * @return bool
+     * @param array|null $saved_settings Optional raw style settings.
+     * @return array
      */
-    public static function update_trust_badges($config) {
-        $sanitized = array();
+    public static function get_style_settings($saved_settings = null) {
+        $defaults = Giga_CO_Config::get_default_option('giga_co_trust_badge_style', array());
 
-        foreach ($config as $badge_id => $badge_config) {
-            $sanitized[$badge_id] = Giga_CO_Security::sanitize_trust_badge_config($badge_config);
+        if (null === $saved_settings) {
+            $saved_settings = Giga_CO_Config::get_option('giga_co_trust_badge_style', array());
         }
 
-        delete_transient('giga_co_trust_badges_cache');
+        if (!is_array($saved_settings)) {
+            $saved_settings = array();
+        }
 
-        return update_option('giga_co_trust_badges', $sanitized);
+        return array(
+            'color_mode' => in_array($saved_settings['color_mode'] ?? '', array('theme', 'custom'), true) ? $saved_settings['color_mode'] : $defaults['color_mode'],
+            'accent'     => sanitize_hex_color($saved_settings['accent'] ?? $defaults['accent']) ?: $defaults['accent'],
+            'ink'        => sanitize_hex_color($saved_settings['ink'] ?? $defaults['ink']) ?: $defaults['ink'],
+            'soft'       => sanitize_hex_color($saved_settings['soft'] ?? $defaults['soft']) ?: $defaults['soft'],
+            'icon_style' => in_array($saved_settings['icon_style'] ?? '', array('outline', 'filled'), true) ? $saved_settings['icon_style'] : $defaults['icon_style'],
+        );
+    }
+
+    /**
+     * Build inline CSS variables for a wrapper.
+     *
+     * @param array $style_settings Style settings.
+     * @return string
+     */
+    private static function get_style_attribute($style_settings) {
+        if ('custom' !== $style_settings['color_mode']) {
+            return '';
+        }
+
+        return sprintf(
+            '--giga-badge-accent:%1$s;--giga-badge-ink:%2$s;--giga-badge-soft:%3$s;--giga-badge-line:%4$s;',
+            $style_settings['accent'],
+            $style_settings['ink'],
+            $style_settings['soft'],
+            'rgba(23,54,74,0.12)'
+        );
     }
 
     /**
@@ -329,6 +500,13 @@ class Giga_CO_Trust_Badges {
 
         if ($raw_settings !== $normalized_settings) {
             update_option('giga_co_trust_badges', $normalized_settings);
+        }
+
+        $raw_style        = get_option('giga_co_trust_badge_style', array());
+        $normalized_style = self::get_style_settings($raw_style);
+
+        if ($raw_style !== $normalized_style) {
+            update_option('giga_co_trust_badge_style', $normalized_style);
         }
     }
 }
